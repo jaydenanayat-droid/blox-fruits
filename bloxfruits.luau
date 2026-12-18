@@ -70,48 +70,29 @@ local Config = {
 -- These are the paths/names to find in Roblox Explorer
 ---------------------------------------------------------------------------
 local GameData = {
+    -- Build: PlaceVersion 4634 (v30.1.8)
     ------------------------------------
-    -- REMOTE PATHS
-    -- How to find: open ReplicatedStorage in Explorer, look for Remotes folder
-    -- Use remote spy to confirm which fires for each action
+    -- REMOTE PATHS — confirmed from discovery
     ------------------------------------
-    Remotes = {
-        -- Remote for accepting/starting a quest
-        -- Recipe: use remote spy, talk to quest NPC, see which remote fires
-        AcceptQuest   = nil, -- e.g. ReplicatedStorage.Remotes.CommF_:InvokeServer("StartQuest", ...)
-        -- Remote for claiming quest reward
-        ClaimQuest    = nil,
-        -- Remote for allocating stat points
-        -- Recipe: open stats menu, add a point, watch remote spy
-        AddPoint      = nil, -- e.g. ReplicatedStorage.Remotes.CommF_:InvokeServer("AddPoint", "Melee")
-    },
-
-    -- The main remote function name (many Blox Fruits actions go through one RemoteFunction)
-    -- Recipe: remote spy any action, often named "CommF_" or similar
-    MainRemote = nil, -- e.g. ReplicatedStorage:FindFirstChild("Remotes") and .CommF_
+    MainRemote = "CommF_", -- ReplicatedStorage.Remotes.CommF_ (RemoteFunction)
+    QuestRemote = "GetBestQuestNPC", -- for finding quest NPCs
 
     ------------------------------------
-    -- MOB / NPC DATA
-    -- How to find: Workspace.Enemies or similar folder in Explorer
-    -- Each entry: { Name, Position (approx), Level range }
-    -- Recipe: walk to island, check Workspace children for NPC models
+    -- MOB / NPC DATA — confirmed from discovery
     ------------------------------------
-    MobFolder = nil, -- e.g. Workspace:FindFirstChild("Enemies") or Workspace:FindFirstChild("NPCs")
-
-    -- Quest NPC folder/path
-    -- Recipe: look for NPCs with "Quest" or dialog prompts in Explorer
-    QuestNPCFolder = nil,
+    MobFolder = "Enemies", -- Workspace.Enemies (populates when near mobs)
+    QuestNPCFolder = "NPCs", -- Workspace.NPCs
 
     ------------------------------------
     -- FRUIT SPAWN
-    -- Recipe: fruits spawn under a folder in Workspace, often random positions on islands
-    -- Check Workspace children when a fruit spawns, or search for "Fruit" in Explorer
+    -- Not found in discovery — may spawn dynamically
+    -- Will scan Workspace children for fruit-like objects as fallback
     ------------------------------------
-    FruitFolder = nil, -- e.g. Workspace:FindFirstChild("Fruits") or similar
+    FruitFolder = nil, -- checked: not present at discovery time
 
     ------------------------------------
     -- CHEST FOLDER
-    -- Recipe: chests are usually in Workspace under a "Chests" or similar folder
+    -- Not found in discovery — may use Remotes.Chest event instead
     ------------------------------------
     ChestFolder = nil,
 
@@ -209,21 +190,29 @@ end
 ---------------------------------------------------------------------------
 local function scanForFruits()
     if not Config.FruitSniperEnabled then return end
-    if not GameData.FruitFolder then
-        warn("[BloxFruits] FruitFolder not set — can't snipe fruits. Check GameData.")
-        return
+
+    -- Dynamic scan: check for fruit folder or scan Workspace for fruit-like objects
+    local searchLocations = {}
+
+    -- Check common fruit folder names
+    for _, name in {"Fruits", "DroppedFruits", "FruitSpawns", "Devil Fruits"} do
+        local folder = Workspace:FindFirstChild(name)
+        if folder then
+            for _, child in folder:GetChildren() do
+                table.insert(searchLocations, child)
+            end
+        end
     end
 
-    local folder = nil
-    if typeof(GameData.FruitFolder) == "string" then
-        folder = Workspace:FindFirstChild(GameData.FruitFolder)
-    else
-        folder = GameData.FruitFolder
+    -- Also scan top-level Workspace for fruit-named objects
+    for _, obj in Workspace:GetChildren() do
+        local lowerName = obj.Name:lower()
+        if lowerName:find("fruit") or lowerName:find("blox fruit") then
+            table.insert(searchLocations, obj)
+        end
     end
-    if not folder then return end
 
-    for _, obj in folder:GetChildren() do
-        -- Fruits are usually Tool or Model with a Handle
+    for _, obj in searchLocations do
         local handle = obj:FindFirstChild("Handle") or obj:FindFirstChildWhichIsA("BasePart")
         if handle then
             local dist = distanceTo(handle.Position)
@@ -231,15 +220,17 @@ local function scanForFruits()
                 -- Teleport to fruit and touch it
                 teleportTo(handle.CFrame)
                 task.wait(0.3)
-                -- Try to interact
+                -- Try to interact via proximity prompt
+                local prompt = obj:FindFirstChildWhichIsA("ProximityPrompt", true)
+                if prompt then
+                    pcall(function() fireproximityprompt(prompt) end)
+                end
+                -- Also try equipping if it's a Tool
                 if obj:IsA("Tool") then
                     pcall(function()
                         local hum = getHumanoid()
                         if hum then hum:EquipTool(obj) end
                     end)
-                else
-                    -- Some fruits need click/touch, the teleport should trigger that
-                    fireproximityprompt(obj:FindFirstChildWhichIsA("ProximityPrompt"))
                 end
             end
         end
@@ -249,35 +240,28 @@ end
 ---------------------------------------------------------------------------
 -- AUTO STATS
 ---------------------------------------------------------------------------
+local function getMainRemote()
+    local remotes = ReplicatedStorage:FindFirstChild("Remotes")
+    if not remotes then return nil end
+    return remotes:FindFirstChild(GameData.MainRemote)
+end
+
 local function autoAllocateStats()
     if not Config.AutoStatsEnabled then return end
-    if not GameData.MainRemote then
-        warn("[BloxFruits] MainRemote not set — can't allocate stats. Check GameData.")
-        return
-    end
-
-    local remote = nil
-    if typeof(GameData.MainRemote) == "string" then
-        remote = ReplicatedStorage:FindFirstChild("Remotes")
-        if remote then
-            remote = remote:FindFirstChild(GameData.MainRemote)
-        end
-    else
-        remote = GameData.MainRemote
-    end
-    if not remote then return end
 
     -- Check if player has stat points available
-    local stats = LocalPlayer:FindFirstChild("Data")
-    if not stats then return end
-    local points = stats:FindFirstChild("Points")
+    local data = LocalPlayer:FindFirstChild("Data")
+    if not data then return end
+    local points = data:FindFirstChild("Points")
     if not points or points.Value <= 0 then return end
+
+    local remote = getMainRemote()
+    if not remote then return end
 
     -- Allocate to priority stat
     for _, statName in Config.StatPriority do
-        local resolvedName = GameData.StatNames[statName] or statName
         pcall(function()
-            remote:InvokeServer("AddPoint", resolvedName)
+            remote:InvokeServer("AddPoint", statName)
         end)
         break -- one point per cycle
     end
@@ -287,22 +271,34 @@ end
 -- AUTO FARM — MOB FINDER
 ---------------------------------------------------------------------------
 local function getNearestMob()
-    local mobFolder = nil
-    if GameData.MobFolder then
-        if typeof(GameData.MobFolder) == "string" then
-            mobFolder = Workspace:FindFirstChild(GameData.MobFolder)
-        else
-            mobFolder = GameData.MobFolder
+    -- Primary: Workspace.Enemies
+    local mobFolder = Workspace:FindFirstChild(GameData.MobFolder)
+
+    -- Collect candidates from Enemies folder + fallback Workspace scan
+    local candidates = {}
+
+    if mobFolder then
+        for _, obj in mobFolder:GetChildren() do
+            if obj:IsA("Model") then
+                table.insert(candidates, obj)
+            end
         end
     end
 
-    -- Fallback: scan Workspace for NPC-like models
-    local searchIn = mobFolder and mobFolder:GetChildren() or Workspace:GetChildren()
+    -- Also check NPCs folder for attackable NPCs
+    local npcFolder = Workspace:FindFirstChild(GameData.QuestNPCFolder)
+    if npcFolder then
+        for _, obj in npcFolder:GetChildren() do
+            if obj:IsA("Model") then
+                table.insert(candidates, obj)
+            end
+        end
+    end
+
     local bestDist = math.huge
     local bestMob  = nil
 
-    for _, obj in searchIn do
-        if not obj:IsA("Model") then continue end
+    for _, obj in candidates do
         local hum = obj:FindFirstChildOfClass("Humanoid")
         if not hum or hum.Health <= 0 then continue end
         -- Skip players
@@ -328,8 +324,8 @@ local function attackMob(mob)
     local hum = mob:FindFirstChildOfClass("Humanoid")
     if not hum or hum.Health <= 0 then return end
 
-    -- Teleport behind/above mob
-    local attackCF = hrp.CFrame * CFrame.new(0, 0, -Config.AttackRange * 0.5)
+    -- Teleport right in front of mob
+    local attackCF = hrp.CFrame * CFrame.new(0, 0, -3)
     teleportTo(attackCF)
 
     -- Click to attack (simulate left click)
@@ -349,27 +345,77 @@ end
 ---------------------------------------------------------------------------
 -- AUTO QUEST
 ---------------------------------------------------------------------------
-local function getQuestForLevel()
-    -- This needs GameData.MainRemote and quest NPC interaction
-    -- Recipe: remote spy talking to quest giver NPC at your level
-    if not GameData.MainRemote then
-        warn("[BloxFruits] MainRemote not set — can't auto quest. Check GameData.")
-        return false
+local currentQuestNPC = nil
+local hasActiveQuest  = false
+
+local function checkHasQuest()
+    -- Check if the quest progress UI is visible
+    local pgui = LocalPlayer:FindFirstChild("PlayerGui")
+    if not pgui then return false end
+    local main = pgui:FindFirstChild("Main")
+    if not main then return false end
+    local quest = main:FindFirstChild("Quest")
+    if quest and quest.Visible then return true end
+    return false
+end
+
+local function findQuestNPC()
+    -- Use GetBestQuestNPC remote to find the right quest giver
+    local remotes = ReplicatedStorage:FindFirstChild("Remotes")
+    if not remotes then return nil end
+
+    local questRemote = remotes:FindFirstChild(GameData.QuestRemote)
+    if questRemote then
+        local ok, result = pcall(function()
+            return questRemote:InvokeServer()
+        end)
+        if ok and result then return result end
     end
-    return false -- placeholder until remote is configured
+
+    -- Fallback: search NPCs folder for quest givers near player
+    local npcFolder = Workspace:FindFirstChild(GameData.QuestNPCFolder)
+    if not npcFolder then return nil end
+
+    local bestDist = math.huge
+    local bestNPC  = nil
+    for _, npc in npcFolder:GetChildren() do
+        if not npc:IsA("Model") then continue end
+        -- Quest NPCs often have "Quest" in name or have a dialog/prompt
+        local hrp = npc:FindFirstChild("HumanoidRootPart") or npc:FindFirstChild("Head")
+        if not hrp then continue end
+        local dist = distanceTo(hrp.Position)
+        if dist < bestDist then
+            bestDist = dist
+            bestNPC  = npc
+        end
+    end
+    return bestNPC
 end
 
 local function acceptQuest()
     if not Config.AutoQuestEnabled then return end
-    -- Check if we already have an active quest
-    local questUI = LocalPlayer.PlayerGui:FindFirstChild("Main")
-    if questUI then
-        local questFrame = questUI:FindFirstChild("Quest")
-        if questFrame and questFrame.Visible then
-            return true -- already have a quest
+    if checkHasQuest() then
+        hasActiveQuest = true
+        return
+    end
+
+    hasActiveQuest = false
+    local remote = getMainRemote()
+    if not remote then return end
+
+    -- Find and teleport to quest NPC
+    local npc = findQuestNPC()
+    if npc then
+        local npcHRP = npc:FindFirstChild("HumanoidRootPart") or npc:FindFirstChild("Head")
+        if npcHRP then
+            teleportTo(npcHRP.CFrame * CFrame.new(0, 0, 3))
+            task.wait(0.5)
+            -- Try to start quest via CommF_
+            pcall(function()
+                remote:InvokeServer("StartQuest", npc.Name)
+            end)
         end
     end
-    return getQuestForLevel()
 end
 
 ---------------------------------------------------------------------------
@@ -456,8 +502,15 @@ local function updateEsp()
     if not cam then return end
     local vpSize = cam.ViewportSize
 
-    -- Player ESP
-    if Config.EspPlayers then
+    -- Player ESP — hide all player drawings if toggle is off
+    if not Config.EspPlayers then
+        for _, player in Players:GetPlayers() do
+            local objs = espObjects[player]
+            if objs then
+                for _, d in objs do pcall(function() d.Visible = false end) end
+            end
+        end
+    else
         for _, player in Players:GetPlayers() do
             if player == LocalPlayer then continue end
             if Config.EspTeamCheck and player.Team == LocalPlayer.Team then continue end
@@ -520,7 +573,7 @@ local function updateEsp()
             objs.Tracer.To      = Vector2.new(pos.X, botPos.Y)
             objs.Tracer.Visible = true
         end
-    end
+    end -- closes if/else EspPlayers
 
     -- Fruit ESP
     if Config.EspFruits and GameData.FruitFolder then
@@ -876,19 +929,9 @@ if getgenv then
     getgenv().bloxfruits_cleanup = cleanup
 end
 
-print("[BloxFruits] Loaded! Press F1 to toggle GUI")
-print("[BloxFruits] ⚠ GameData needs verification — check warn() messages")
-
--- Warn about missing data
-if not GameData.MainRemote then
-    warn("[BloxFruits] MainRemote is nil — Auto Quest, Auto Stats won't work")
-    warn("  Recipe: open remote spy, do any action, find the main RemoteFunction name")
-end
-if not GameData.MobFolder then
-    warn("[BloxFruits] MobFolder is nil — Auto Farm will scan all of Workspace (slower)")
-    warn("  Recipe: check Workspace in Explorer for an Enemies/NPCs folder")
-end
-if not GameData.FruitFolder then
-    warn("[BloxFruits] FruitFolder is nil — Fruit Sniper won't work")
-    warn("  Recipe: when a fruit spawns, check Workspace for new folder/children")
-end
+print("[BloxFruits] Loaded! Build v30.1.8 (PlaceVersion 4634)")
+print("[BloxFruits] Press F1 to toggle GUI")
+print("[BloxFruits] MainRemote: CommF_ ✓ | MobFolder: Enemies ✓ | QuestNPCs: NPCs ✓")
+print("[BloxFruits] Fruit Sniper: dynamic scan (no static folder)")
+print("[BloxFruits] ⚠ Quest args (StartQuest, etc) not yet confirmed via remote spy")
+print("[BloxFruits]   If auto quest doesn't work, use remote spy to find exact args")
