@@ -271,38 +271,25 @@ end
 -- AUTO FARM — MOB FINDER
 ---------------------------------------------------------------------------
 local function getNearestMob()
-    -- Primary: Workspace.Enemies
+    -- ONLY search Workspace.Enemies — NPCs folder has quest givers, not mobs
     local mobFolder = Workspace:FindFirstChild(GameData.MobFolder)
-
-    -- Collect candidates from Enemies folder + fallback Workspace scan
-    local candidates = {}
-
-    if mobFolder then
-        for _, obj in mobFolder:GetChildren() do
-            if obj:IsA("Model") then
-                table.insert(candidates, obj)
-            end
-        end
-    end
-
-    -- Also check NPCs folder for attackable NPCs
-    local npcFolder = Workspace:FindFirstChild(GameData.QuestNPCFolder)
-    if npcFolder then
-        for _, obj in npcFolder:GetChildren() do
-            if obj:IsA("Model") then
-                table.insert(candidates, obj)
-            end
-        end
-    end
+    if not mobFolder or #mobFolder:GetChildren() == 0 then return nil, math.huge end
 
     local bestDist = math.huge
     local bestMob  = nil
 
-    for _, obj in candidates do
+    for _, obj in mobFolder:GetChildren() do
+        if not obj:IsA("Model") then continue end
         local hum = obj:FindFirstChildOfClass("Humanoid")
         if not hum or hum.Health <= 0 then continue end
-        -- Skip players
+        -- Skip players (shouldn't be in Enemies but just in case)
         if Players:GetPlayerFromCharacter(obj) then continue end
+        -- Skip anything with "Quest" or "Shop" or "NPC" in name (friendly NPCs)
+        local lowerName = obj.Name:lower()
+        if lowerName:find("quest") or lowerName:find("shop") or lowerName:find("dealer")
+            or lowerName:find("teacher") or lowerName:find("trainer") or lowerName:find("giver") then
+            continue
+        end
         -- Must have HumanoidRootPart
         local hrp = obj:FindFirstChild("HumanoidRootPart")
         if not hrp then continue end
